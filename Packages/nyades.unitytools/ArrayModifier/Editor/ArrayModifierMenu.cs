@@ -1,90 +1,122 @@
-using UnityEngine;
+using System.IO;
+using System.Text;
 using UnityEditor;
+using UnityEngine;
 
 namespace Nyades.UnityTools
 {
-/// <summary>
-/// Editor utilities for the ArrayModifier component.
-/// Provides a menu item under Tools/Nyades that will take the currently
-/// selected GameObject, create a prefab asset for it in
-/// "Assets/Nyades/Generated/ArrayModifier" and then spawn a new empty
-/// GameObject at the same transform with an ArrayModifier component
-/// pointing at the newly created prefab.
-/// </summary>
-public static class ArrayModifierMenu
-{
-    private const string menuPath = "Tools/Nyades/Create ArrayModifier From Selection";
-    private const string generatedFolder = "Assets/Nyades/Generated/ArrayModifier";
-
-    [MenuItem(menuPath, false, 100)]
-    private static void CreateFromSelection()
+    /// <summary>
+    /// Editor utilities for the ArrayModifier component.
+    /// Creates a prefab asset from the selected scene GameObject and spawns an ArrayModifier
+    /// at the same transform pointing at that prefab.
+    /// </summary>
+    public static class ArrayModifierMenu
     {
-        GameObject selection = Selection.activeGameObject;
-        if (selection == null)
+        private const string MenuPath = "Tools/Nyades/Create ArrayModifier From Selection";
+        private const string GeneratedFolder = "Assets/Nyades/Generated/ArrayModifier";
+
+        [MenuItem(MenuPath, false, 100)]
+        private static void CreateFromSelection()
         {
-            EditorUtility.DisplayDialog("ArrayModifier", "Please select a GameObject in the hierarchy first.", "OK");
-            return;
-        }
-
-        // Ensure the generated folder exists
-        CreateGeneratedFolderIfNeeded();
-
-        // Create prefab
-        string basePath = System.IO.Path.Combine(generatedFolder, selection.name + ".prefab");
-        string prefabPath = AssetDatabase.GenerateUniqueAssetPath(basePath);
-
-        GameObject prefab = PrefabUtility.SaveAsPrefabAsset(selection, prefabPath);
-        if (prefab == null)
-        {
-            Debug.LogError("Failed to create prefab for " + selection.name);
-            return;
-        }
-
-        // Create new empty object at same transform
-        GameObject newObj = new GameObject(selection.name + "_ArrayModifier");
-        Undo.RegisterCreatedObjectUndo(newObj, "Create ArrayModifier Object");
-
-        newObj.transform.position = selection.transform.position;
-        newObj.transform.rotation = selection.transform.rotation;
-        newObj.transform.localScale = selection.transform.localScale;
-        newObj.tag = selection.tag;
-        newObj.layer = selection.layer;
-
-        ArrayModifier modifier = newObj.AddComponent<ArrayModifier>();
-        modifier.sourcePrefab = prefab;
-
-        // disable the original object so it's not part of the array
-        Undo.RecordObject(selection, "Disable original object");
-        selection.SetActive(false);
-
-        // select the new object so user can see/edit it
-        Selection.activeGameObject = newObj;
-
-        AssetDatabase.SaveAssets();
-        AssetDatabase.Refresh();
-    }
-
-    private static void CreateGeneratedFolderIfNeeded()
-    {
-        // create parent folders one by one if they don't exist
-        string[] parts = generatedFolder.Split('/');
-        string path = parts[0];
-        for (int i = 1; i < parts.Length; i++)
-        {
-            string next = path + "/" + parts[i];
-            if (!AssetDatabase.IsValidFolder(next))
+            GameObject selection = Selection.activeGameObject;
+            if (selection == null || EditorUtility.IsPersistent(selection) || !selection.scene.IsValid())
             {
-                AssetDatabase.CreateFolder(path, parts[i]);
+                EditorUtility.DisplayDialog(
+                    "ArrayModifier",
+                    "Please select a GameObject in an open Scene hierarchy first.",
+                    "OK");
+                return;
             }
-            path = next;
+
+            CreateGeneratedFolderIfNeeded();
+
+            string safeName = SanitizeFileName(selection.name);
+            string basePath = GeneratedFolder + "/" + safeName + ".prefab";
+            string prefabPath = AssetDatabase.GenerateUniqueAssetPath(basePath);
+
+            GameObject prefab = PrefabUtility.SaveAsPrefabAsset(selection, prefabPath);
+            if (prefab == null)
+            {
+                Debug.LogError("[ArrayModifier] Failed to create prefab for " + selection.name);
+                return;
+            }
+
+            Undo.IncrementCurrentGroup();
+            int undoGroup = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName("Create ArrayModifier From Selection");
+
+            var newObj = new GameObject(selection.name + "_ArrayModifier");
+            Undo.RegisterCreatedObjectUndo(newObj, "Create ArrayModifier Object");
+
+            if (selection.transform.parent != null)
+                newObj.transform.SetParent(selection.transform.parent, false);
+
+            newObj.transform.position = selection.transform.position;
+            newObj.transform.rotation = selection.transform.rotation;
+            newObj.transform.localScale = selection.transform.localScale;
+            newObj.tag = selection.tag;
+            newObj.layer = selection.layer;
+
+            ArrayModifier modifier = Undo.AddComponent<ArrayModifier>(newObj);
+            modifier.sourcePrefab = prefab;
+            modifier.GenerateArray();
+
+            Undo.RecordObject(selection, "Disable original object");
+            selection.SetActive(false);
+
+            Undo.CollapseUndoOperations(undoGroup);
+            Selection.activeGameObject = newObj;
+
+            AssetDatabase.SaveAssets();
+        }
+
+        private static string SanitizeFileName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                return "Object";
+
+            char[] invalid = Path.GetInvalidFileNameChars();
+            var sb = new StringBuilder(name.Length);
+            for (int i = 0; i < name.Length; i++)
+            {
+                char ch = name[i];
+                bool bad = ch == '/' || ch == '\\';
+                if (!bad)
+                {
+                    for (int j = 0; j < invalid.Length; j++)
+                    {
+                        if (ch == invalid[j])
+                        {
+                            bad = true;
+                            break;
+                        }
+                    }
+                }
+                sb.Append(bad ? '_' : ch);
+            }
+
+            string result = sb.ToString().Trim();
+            return string.IsNullOrEmpty(result) ? "Object" : result;
+        }
+
+        private static void CreateGeneratedFolderIfNeeded()
+        {
+            string[] parts = GeneratedFolder.Split('/');
+            string path = parts[0];
+            for (int i = 1; i < parts.Length; i++)
+            {
+                string next = path + "/" + parts[i];
+                if (!AssetDatabase.IsValidFolder(next))
+                    AssetDatabase.CreateFolder(path, parts[i]);
+                path = next;
+            }
+        }
+
+        [MenuItem(MenuPath, true)]
+        private static bool ValidateCreateFromSelection()
+        {
+            GameObject selection = Selection.activeGameObject;
+            return selection != null && !EditorUtility.IsPersistent(selection) && selection.scene.IsValid();
         }
     }
-
-    [MenuItem(menuPath, true)]
-    private static bool ValidateCreateFromSelection()
-    {
-        // menu item is only enabled if something is selected
-        return Selection.activeGameObject != null;
-    }
-}
 }

@@ -1,328 +1,14 @@
-using UnityEngine;
-using UnityEditor;
 using System.Collections.Generic;
-using System.Linq;
+using System.Reflection;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace Nyades.UnityTools
 {
     public class BakeryLightsHierarchyWindow : EditorWindow
-{
-    private Vector2 scrollPosition;
-    private Dictionary<GameObject, bool> foldoutStates = new Dictionary<GameObject, bool>();
-    private List<GameObject> rootObjects = new List<GameObject>();
-    // Roots for VRCLightVolumes.LightVolume hierarchy (right column)
-    private List<GameObject> lightVolumeRootObjects = new List<GameObject>();
-
-    [MenuItem("Tools/Nyades/Bakery Lights Hierarchy")]
-    public static void ShowWindow()
     {
-        GetWindow<BakeryLightsHierarchyWindow>("Bakery Lights");
-    }
-
-    private void OnEnable()
-    {
-        RefreshHierarchy();
-    }
-
-    private void OnGUI()
-    {
-        EditorGUILayout.BeginHorizontal();
-        if (GUILayout.Button("Refresh", GUILayout.Width(100)))
-        {
-            RefreshHierarchy();
-        }
-        EditorGUILayout.EndHorizontal();
-
-        EditorGUILayout.Space();
-
-        // Single scroll view that contains two side-by-side hierarchies so vertical scrolling stays synchronized
-        scrollPosition = EditorGUILayout.BeginScrollView(scrollPosition);
-
-        EditorGUILayout.BeginHorizontal();
-
-        // --- Left column: existing Bakery hierarchy ---
-        EditorGUILayout.BeginVertical(GUILayout.Width(position.width * 0.5f - 8));
-        EditorGUILayout.LabelField("Bakery Lights", EditorStyles.boldLabel);
-        foreach (var rootObj in rootObjects)
-        {
-            DrawHierarchyNode(rootObj, 0);
-        }
-        EditorGUILayout.EndVertical();
-
-        // --- Right column: VRCLightVolumes.LightVolume (Bake) ---
-        EditorGUILayout.BeginVertical(GUILayout.Width(position.width * 0.5f - 8));
-        EditorGUILayout.LabelField("Light Volumes (Bake)", EditorStyles.boldLabel);
-        foreach (var rootObj in lightVolumeRootObjects)
-        {
-            DrawLightVolumeHierarchyNode(rootObj, 0);
-        }
-        EditorGUILayout.EndVertical();
-
-        EditorGUILayout.EndHorizontal();
-
-        EditorGUILayout.EndScrollView();
-    }
-
-    private void RefreshHierarchy()
-    {
-        rootObjects.Clear();
-
-        // Find all GameObjects with Bakery light components
-        var allObjects = FindObjectsOfType<GameObject>();
-        HashSet<GameObject> objectsWithBakeryLights = new HashSet<GameObject>();
-
-        foreach (var obj in allObjects)
-        {
-            if (HasBakeryLightComponent(obj))
-            {
-                // Add this object and all its parents to the set
-                Transform current = obj.transform;
-                while (current != null)
-                {
-                    objectsWithBakeryLights.Add(current.gameObject);
-                    current = current.parent;
-                }
-            }
-        }
-
-        // Find root objects (objects with Bakery lights that have no parent or whose parent doesn't have Bakery lights)
-        foreach (var obj in objectsWithBakeryLights)
-        {
-            if (obj.transform.parent == null || !objectsWithBakeryLights.Contains(obj.transform.parent.gameObject))
-            {
-                rootObjects.Add(obj);
-            }
-        }
-
-        // Sort by hierarchy order
-        rootObjects = rootObjects.OrderBy(o => o.transform.GetSiblingIndex()).ToList();
-
-        // --- Build VRCLightVolumes.LightVolume roots for right column ---
-        lightVolumeRootObjects.Clear();
-        HashSet<GameObject> objectsWithLightVolume = new HashSet<GameObject>();
-        foreach (var obj in allObjects)
-        {
-            if (HasLightVolumeComponent(obj))
-            {
-                Transform current = obj.transform;
-                while (current != null)
-                {
-                    objectsWithLightVolume.Add(current.gameObject);
-                    current = current.parent;
-                }
-            }
-        }
-
-        foreach (var obj in objectsWithLightVolume)
-        {
-            if (obj.transform.parent == null || !objectsWithLightVolume.Contains(obj.transform.parent.gameObject))
-            {
-                lightVolumeRootObjects.Add(obj);
-            }
-        }
-
-        lightVolumeRootObjects = lightVolumeRootObjects.OrderBy(o => o.transform.GetSiblingIndex()).ToList();
-    }
-
-    private void DrawHierarchyNode(GameObject obj, int indentLevel)
-    {
-        if (obj == null) return;
-
-        // Check if this object or any child has Bakery lights
-        bool hasBakeryLights = HasBakeryLightInHierarchy(obj);
-        
-        if (!hasBakeryLights)
-        {
-            return;
-        }
-
-        bool hasChildren = obj.transform.childCount > 0 && HasBakeryLightInChildHierarchy(obj);
-
-        // Draw row using explicit rects to avoid any unintended centering.
-        Rect rowRect = EditorGUILayout.GetControlRect(false, EditorGUIUtility.singleLineHeight);
-
-        float x = rowRect.x + (indentLevel * 15f);
-        float y = rowRect.y;
-        float h = rowRect.height;
-
-        const float toggleWidth = 16f;
-        const float foldoutWidth = 16f;
-        const float gap = 2f;
-
-        // Checkbox for enabling/disabling Bakery lights
-        bool currentState = AreAllBakeryLightsEnabled(obj);
-        Rect toggleRect = new Rect(x, y, toggleWidth, h);
-        bool newState = EditorGUI.Toggle(toggleRect, currentState);
-        if (newState != currentState)
-        {
-            SetBakeryLightsEnabled(obj, newState);
-        }
-
-        // Foldout for children
-        Rect foldoutRect = new Rect(x + toggleWidth + gap, y, foldoutWidth, h);
-        if (hasChildren)
-        {
-            if (!foldoutStates.ContainsKey(obj))
-                foldoutStates[obj] = true;
-
-            foldoutStates[obj] = EditorGUI.Foldout(foldoutRect, foldoutStates[obj], GUIContent.none, true);
-        }
-
-        // Object name (always left-aligned)
-        float labelX = x + toggleWidth + gap + foldoutWidth + gap;
-        Rect labelRect = new Rect(labelX, y, rowRect.xMax - labelX, h);
-        GUIContent content = new GUIContent(obj.name, GetBakeryLightInfo(obj));
-        GUIStyle leftAlignedLabel = new GUIStyle(EditorStyles.label) { alignment = TextAnchor.MiddleLeft };
-
-        EditorGUI.LabelField(labelRect, content, leftAlignedLabel);
-        if (Event.current.type == EventType.MouseDown && labelRect.Contains(Event.current.mousePosition))
-        {
-            Selection.activeGameObject = obj;
-            EditorGUIUtility.PingObject(obj);
-            Event.current.Use();
-        }
-
-        // Draw children
-        if (hasChildren && foldoutStates.ContainsKey(obj) && foldoutStates[obj])
-        {
-            for (int i = 0; i < obj.transform.childCount; i++)
-            {
-                GameObject child = obj.transform.GetChild(i).gameObject;
-                if (HasBakeryLightInHierarchy(child))
-                {
-                    DrawHierarchyNode(child, indentLevel + 1);
-                }
-            }
-        }
-    }
-
-    private bool HasBakeryLightComponent(GameObject obj)
-    {
-        // Check for common Bakery light component types
-        return obj.GetComponent("BakeryPointLight") != null ||
-               obj.GetComponent("BakeryDirectLight") != null ||
-               obj.GetComponent("BakerySkyLight") != null ||
-               obj.GetComponent("BakeryLightMesh") != null;
-    }
-
-    private bool HasBakeryLightInHierarchy(GameObject obj)
-    {
-        if (HasBakeryLightComponent(obj))
-            return true;
-
-        foreach (Transform child in obj.transform)
-        {
-            if (HasBakeryLightInHierarchy(child.gameObject))
-                return true;
-        }
-
-        return false;
-    }
-
-    private bool HasBakeryLightInChildHierarchy(GameObject obj)
-    {
-        foreach (Transform child in obj.transform)
-        {
-            if (HasBakeryLightInHierarchy(child.gameObject))
-                return true;
-        }
-        return false;
-    }
-
-    private bool AreAllBakeryLightsEnabled(GameObject obj)
-    {
-        bool hasAnyLights = false;
-        bool allEnabled = true;
-
-        // Check this object
-        CheckBakeryLightsState(obj, ref hasAnyLights, ref allEnabled);
-
-        // Check all children recursively
-        foreach (Transform child in obj.transform)
-        {
-            CheckBakeryLightsStateRecursive(child.gameObject, ref hasAnyLights, ref allEnabled);
-        }
-
-        return hasAnyLights && allEnabled;
-    }
-
-    private void CheckBakeryLightsStateRecursive(GameObject obj, ref bool hasAnyLights, ref bool allEnabled)
-    {
-        CheckBakeryLightsState(obj, ref hasAnyLights, ref allEnabled);
-
-        foreach (Transform child in obj.transform)
-        {
-            CheckBakeryLightsStateRecursive(child.gameObject, ref hasAnyLights, ref allEnabled);
-        }
-    }
-
-    private void CheckBakeryLightsState(GameObject obj, ref bool hasAnyLights, ref bool allEnabled)
-    {
-        // Unity Light
-        var unityLight = obj.GetComponent<Light>();
-        if (unityLight != null)
-        {
-            hasAnyLights = true;
-            if (!unityLight.enabled)
-                allEnabled = false;
-        }
-
-        var components = new Component[]
-        {
-            obj.GetComponent("BakeryPointLight"),
-            obj.GetComponent("BakeryDirectLight"),
-            obj.GetComponent("BakerySkyLight"),
-            obj.GetComponent("BakeryLightMesh")
-        };
-
-        foreach (var comp in components)
-        {
-            if (comp != null)
-            {
-                hasAnyLights = true;
-                var enabledProp = comp.GetType().GetProperty("enabled");
-                if (enabledProp != null && !(bool)enabledProp.GetValue(comp, null))
-                {
-                    allEnabled = false;
-                }
-            }
-        }
-    }
-
-    private void SetBakeryLightsEnabled(GameObject obj, bool enabled)
-    {
-        // Set for this object
-        SetBakeryLightsEnabledOnObject(obj, enabled);
-
-        // Set for all children recursively
-        foreach (Transform child in obj.transform)
-        {
-            SetBakeryLightsEnabledRecursive(child.gameObject, enabled);
-        }
-    }
-
-    private void SetBakeryLightsEnabledRecursive(GameObject obj, bool enabled)
-    {
-        SetBakeryLightsEnabledOnObject(obj, enabled);
-
-        foreach (Transform child in obj.transform)
-        {
-            SetBakeryLightsEnabledRecursive(child.gameObject, enabled);
-        }
-    }
-
-    private void SetBakeryLightsEnabledOnObject(GameObject obj, bool enabled)
-    {
-        // Unity Light
-        var unityLight = obj.GetComponent<Light>();
-        if (unityLight != null)
-        {
-            Undo.RecordObject(unityLight, "Toggle Lights");
-            unityLight.enabled = enabled;
-            EditorUtility.SetDirty(unityLight);
-        }
-
-        var componentTypes = new string[]
+        private static readonly HashSet<string> BakeryTypeNames = new HashSet<string>
         {
             "BakeryPointLight",
             "BakeryDirectLight",
@@ -330,208 +16,541 @@ namespace Nyades.UnityTools
             "BakeryLightMesh"
         };
 
-        foreach (var typeName in componentTypes)
+        private Vector2 scrollPosition;
+        private readonly Dictionary<GameObject, bool> foldoutStates = new Dictionary<GameObject, bool>();
+        private readonly List<GameObject> rootObjects = new List<GameObject>();
+        private readonly List<GameObject> lightVolumeRootObjects = new List<GameObject>();
+        private GUIStyle leftAlignedLabel;
+
+        [MenuItem("Tools/Nyades/Bakery Lights Hierarchy")]
+        public static void ShowWindow()
         {
-            var comp = obj.GetComponent(typeName);
-            if (comp != null)
+            GetWindow<BakeryLightsHierarchyWindow>("Bakery Lights");
+        }
+
+        private void OnEnable()
+        {
+            RefreshHierarchy();
+            EditorApplication.hierarchyChanged += RefreshHierarchy;
+            Undo.undoRedoPerformed += OnUndoRedo;
+        }
+
+        private void OnDisable()
+        {
+            EditorApplication.hierarchyChanged -= RefreshHierarchy;
+            Undo.undoRedoPerformed -= OnUndoRedo;
+        }
+
+        private void OnUndoRedo()
+        {
+            RefreshHierarchy();
+            Repaint();
+        }
+
+        private void OnGUI()
+        {
+            if (leftAlignedLabel == null)
+                leftAlignedLabel = new GUIStyle(EditorStyles.label) { alignment = TextAnchor.MiddleLeft };
+
+            EditorGUILayout.BeginHorizontal();
+            if (GUILayout.Button("Refresh", GUILayout.Width(100)))
+                RefreshHierarchy();
+            EditorGUILayout.EndHorizontal();
+
+            EditorGUILayout.Space();
+
+            scrollPosition = EditorGUILayout.BeginScrollView(scrollPosition);
+            EditorGUILayout.BeginHorizontal();
+
+            // Left column: Bakery Lights hierarchy
+            EditorGUILayout.BeginVertical(GUILayout.MinWidth(120), GUILayout.ExpandWidth(true));
+            EditorGUILayout.LabelField("Bakery Lights", EditorStyles.boldLabel);
+            if (rootObjects.Count == 0)
             {
-                var enabledProp = comp.GetType().GetProperty("enabled");
-                if (enabledProp != null)
+                EditorGUILayout.LabelField("No Bakery lights in loaded scenes.", EditorStyles.miniLabel);
+            }
+            else
+            {
+                for (int i = 0; i < rootObjects.Count; i++)
+                    DrawHierarchyNode(rootObjects[i], 0);
+            }
+            EditorGUILayout.EndVertical();
+
+            // Right column: VRCLightVolumes.LightVolume (Bake)
+            EditorGUILayout.BeginVertical(GUILayout.MinWidth(120), GUILayout.ExpandWidth(true));
+            EditorGUILayout.LabelField("Light Volumes (Bake)", EditorStyles.boldLabel);
+            if (lightVolumeRootObjects.Count == 0)
+            {
+                EditorGUILayout.LabelField("No Light Volumes in loaded scenes.", EditorStyles.miniLabel);
+            }
+            else
+            {
+                for (int i = 0; i < lightVolumeRootObjects.Count; i++)
+                    DrawLightVolumeHierarchyNode(lightVolumeRootObjects[i], 0);
+            }
+            EditorGUILayout.EndVertical();
+
+            EditorGUILayout.EndHorizontal();
+            EditorGUILayout.EndScrollView();
+        }
+
+        internal void RefreshHierarchy()
+        {
+            rootObjects.Clear();
+            lightVolumeRootObjects.Clear();
+
+            // Prune destroyed GameObjects from cached foldouts.
+            var deadKeys = new List<GameObject>();
+            foreach (GameObject key in foldoutStates.Keys)
+            {
+                if (key == null)
+                    deadKeys.Add(key);
+            }
+            for (int i = 0; i < deadKeys.Count; i++)
+                foldoutStates.Remove(deadKeys[i]);
+
+            // Walk all loaded scenes' root objects in Hierarchy order (includes inactive objects).
+            for (int s = 0; s < SceneManager.sceneCount; s++)
+            {
+                Scene scene = SceneManager.GetSceneAt(s);
+                if (!scene.isLoaded)
+                    continue;
+
+                GameObject[] sceneRoots = scene.GetRootGameObjects();
+                for (int i = 0; i < sceneRoots.Length; i++)
                 {
-                    Undo.RecordObject(comp, "Toggle Lights");
-                    enabledProp.SetValue(comp, enabled, null);
-                    EditorUtility.SetDirty(comp);
+                    GameObject root = sceneRoots[i];
+                    if (HasBakeryLightInHierarchy(root))
+                        rootObjects.Add(root);
+                    if (HasLightVolumeInHierarchy(root))
+                        lightVolumeRootObjects.Add(root);
                 }
             }
         }
-    }
 
-    // ----------------------- VRCLightVolumes.LightVolume helpers & drawer -----------------------
-
-    private bool HasLightVolumeComponent(GameObject obj)
-    {
-        return obj.GetComponent("LightVolume") != null;
-    }
-
-    private bool HasLightVolumeInHierarchy(GameObject obj)
-    {
-        if (HasLightVolumeComponent(obj))
-            return true;
-
-        foreach (Transform child in obj.transform)
+        private void DrawHierarchyNode(GameObject obj, int indentLevel)
         {
-            if (HasLightVolumeInHierarchy(child.gameObject))
-                return true;
-        }
+            if (obj == null || !HasBakeryLightInHierarchy(obj))
+                return;
 
-        return false;
-    }
+            bool hasChildren = obj.transform.childCount > 0 && HasBakeryLightInChildHierarchy(obj);
+            Rect rowRect = EditorGUILayout.GetControlRect(false, EditorGUIUtility.singleLineHeight);
 
-    private bool HasLightVolumeInChildHierarchy(GameObject obj)
-    {
-        foreach (Transform child in obj.transform)
-        {
-            if (HasLightVolumeInHierarchy(child.gameObject))
-                return true;
-        }
-        return false;
-    }
+            float x = rowRect.x + (indentLevel * 15f);
+            float y = rowRect.y;
+            float h = rowRect.height;
 
-    private bool AreAllLightVolumesBakeTrue(GameObject obj)
-    {
-        bool hasAny = false;
-        bool allBakeTrue = true;
+            const float toggleWidth = 16f;
+            const float foldoutWidth = 16f;
+            const float gap = 2f;
 
-        CheckLightVolumeBakeState(obj, ref hasAny, ref allBakeTrue);
+            bool currentState = AreAllBakeryLightsEnabled(obj);
+            var toggleRect = new Rect(x, y, toggleWidth, h);
+            bool newState = EditorGUI.Toggle(toggleRect, currentState);
+            if (newState != currentState)
+                SetBakeryLightsEnabled(obj, newState);
 
-        foreach (Transform child in obj.transform)
-        {
-            CheckLightVolumeBakeStateRecursive(child.gameObject, ref hasAny, ref allBakeTrue);
-        }
-
-        return hasAny && allBakeTrue;
-    }
-
-    private void CheckLightVolumeBakeStateRecursive(GameObject obj, ref bool hasAny, ref bool allBakeTrue)
-    {
-        CheckLightVolumeBakeState(obj, ref hasAny, ref allBakeTrue);
-
-        foreach (Transform child in obj.transform)
-        {
-            CheckLightVolumeBakeStateRecursive(child.gameObject, ref hasAny, ref allBakeTrue);
-        }
-    }
-
-    private void CheckLightVolumeBakeState(GameObject obj, ref bool hasAny, ref bool allBakeTrue)
-    {
-        var comp = obj.GetComponent("LightVolume");
-        if (comp != null)
-        {
-            hasAny = true;
-            var bakeField = comp.GetType().GetField("Bake");
-            if (bakeField != null && !(bool)bakeField.GetValue(comp))
+            var foldoutRect = new Rect(x + toggleWidth + gap, y, foldoutWidth, h);
+            if (hasChildren)
             {
-                allBakeTrue = false;
+                if (!foldoutStates.ContainsKey(obj))
+                    foldoutStates[obj] = true;
+
+                foldoutStates[obj] = EditorGUI.Foldout(foldoutRect, foldoutStates[obj], GUIContent.none, true);
+            }
+
+            float labelX = x + toggleWidth + gap + foldoutWidth + gap;
+            var labelRect = new Rect(labelX, y, Mathf.Max(0f, rowRect.xMax - labelX), h);
+            var content = new GUIContent(obj.name, GetBakeryLightInfo(obj));
+
+            using (new EditorGUI.DisabledScope(!obj.activeInHierarchy))
+                EditorGUI.LabelField(labelRect, content, leftAlignedLabel);
+
+            if (Event.current.type == EventType.MouseDown && labelRect.Contains(Event.current.mousePosition))
+            {
+                Selection.activeGameObject = obj;
+                EditorGUIUtility.PingObject(obj);
+                Event.current.Use();
+            }
+
+            if (hasChildren && foldoutStates.TryGetValue(obj, out bool expanded) && expanded)
+            {
+                for (int i = 0; i < obj.transform.childCount; i++)
+                {
+                    GameObject child = obj.transform.GetChild(i).gameObject;
+                    if (HasBakeryLightInHierarchy(child))
+                        DrawHierarchyNode(child, indentLevel + 1);
+                }
             }
         }
-    }
 
-    private void SetLightVolumeBakeOnObject(GameObject obj, bool bake)
-    {
-        var comp = obj.GetComponent("LightVolume");
-        if (comp != null)
+        private static bool IsBakeryLightComponent(Component comp)
         {
-            var bakeField = comp.GetType().GetField("Bake");
-            if (bakeField != null)
+            return comp != null && BakeryTypeNames.Contains(comp.GetType().Name);
+        }
+
+        internal static bool HasBakeryLightComponent(GameObject obj)
+        {
+            if (obj == null)
+                return false;
+            Component[] comps = obj.GetComponents<Component>();
+            for (int i = 0; i < comps.Length; i++)
             {
-                Undo.RecordObject(comp, "Toggle LightVolume Bake");
-                bakeField.SetValue(comp, bake);
-                EditorUtility.SetDirty(comp);
+                if (IsBakeryLightComponent(comps[i]))
+                    return true;
             }
+            return false;
         }
-    }
 
-    private void SetLightVolumeBakeRecursive(GameObject obj, bool bake)
-    {
-        SetLightVolumeBakeOnObject(obj, bake);
-
-        foreach (Transform child in obj.transform)
+        private static bool HasBakeryLightInHierarchy(GameObject obj)
         {
-            SetLightVolumeBakeRecursive(child.gameObject, bake);
-        }
-    }
+            if (obj == null)
+                return false;
+            if (HasBakeryLightComponent(obj))
+                return true;
 
-    private string GetLightVolumeInfo(GameObject obj)
-    {
-        if (obj.GetComponent("LightVolume") != null)
-            return "LightVolume";
-        return "";
-    }
-
-    private void DrawLightVolumeHierarchyNode(GameObject obj, int indentLevel)
-    {
-        if (obj == null) return;
-
-        // Check if this object or any child has LightVolume
-        bool hasLV = HasLightVolumeInHierarchy(obj);
-        if (!hasLV) return;
-
-        bool hasChildren = obj.transform.childCount > 0 && HasLightVolumeInChildHierarchy(obj);
-
-        Rect rowRect = EditorGUILayout.GetControlRect(false, EditorGUIUtility.singleLineHeight);
-
-        float x = rowRect.x + (indentLevel * 15f);
-        float y = rowRect.y;
-        float h = rowRect.height;
-
-        const float toggleWidth = 16f;
-        const float foldoutWidth = 16f;
-        const float gap = 2f;
-
-        // Checkbox represents LightVolume.Bake
-        bool currentState = AreAllLightVolumesBakeTrue(obj);
-        Rect toggleRect = new Rect(x, y, toggleWidth, h);
-        bool newState = EditorGUI.Toggle(toggleRect, currentState);
-        if (newState != currentState)
-        {
-            SetLightVolumeBakeRecursive(obj, newState);
+            for (int i = 0; i < obj.transform.childCount; i++)
+            {
+                if (HasBakeryLightInHierarchy(obj.transform.GetChild(i).gameObject))
+                    return true;
+            }
+            return false;
         }
 
-        // Foldout for children (shared foldoutStates keeps both columns' foldouts in sync)
-        Rect foldoutRect = new Rect(x + toggleWidth + gap, y, foldoutWidth, h);
-        if (hasChildren)
-        {
-            if (!foldoutStates.ContainsKey(obj))
-                foldoutStates[obj] = true;
-
-            foldoutStates[obj] = EditorGUI.Foldout(foldoutRect, foldoutStates[obj], GUIContent.none, true);
-        }
-
-        // Object name
-        float labelX = x + toggleWidth + gap + foldoutWidth + gap;
-        Rect labelRect = new Rect(labelX, y, rowRect.xMax - labelX, h);
-        GUIContent content = new GUIContent(obj.name, GetLightVolumeInfo(obj));
-        GUIStyle leftAlignedLabel = new GUIStyle(EditorStyles.label) { alignment = TextAnchor.MiddleLeft };
-
-        EditorGUI.LabelField(labelRect, content, leftAlignedLabel);
-        if (Event.current.type == EventType.MouseDown && labelRect.Contains(Event.current.mousePosition))
-        {
-            Selection.activeGameObject = obj;
-            EditorGUIUtility.PingObject(obj);
-            Event.current.Use();
-        }
-
-        // Draw children
-        if (hasChildren && foldoutStates.ContainsKey(obj) && foldoutStates[obj])
+        private static bool HasBakeryLightInChildHierarchy(GameObject obj)
         {
             for (int i = 0; i < obj.transform.childCount; i++)
             {
-                GameObject child = obj.transform.GetChild(i).gameObject;
-                if (HasLightVolumeInHierarchy(child))
+                if (HasBakeryLightInHierarchy(obj.transform.GetChild(i).gameObject))
+                    return true;
+            }
+            return false;
+        }
+
+        internal static bool AreAllBakeryLightsEnabled(GameObject obj)
+        {
+            bool hasAnyLights = false;
+            bool allEnabled = true;
+            CheckBakeryLightsStateRecursive(obj, ref hasAnyLights, ref allEnabled);
+            return hasAnyLights && allEnabled;
+        }
+
+        private static void CheckBakeryLightsStateRecursive(GameObject obj, ref bool hasAnyLights, ref bool allEnabled)
+        {
+            if (obj == null)
+                return;
+
+            CheckBakeryLightsState(obj, ref hasAnyLights, ref allEnabled);
+            for (int i = 0; i < obj.transform.childCount; i++)
+                CheckBakeryLightsStateRecursive(obj.transform.GetChild(i).gameObject, ref hasAnyLights, ref allEnabled);
+        }
+
+        private static void CheckBakeryLightsState(GameObject obj, ref bool hasAnyLights, ref bool allEnabled)
+        {
+            Light[] unityLights = obj.GetComponents<Light>();
+            for (int i = 0; i < unityLights.Length; i++)
+            {
+                hasAnyLights = true;
+                if (!unityLights[i].enabled)
+                    allEnabled = false;
+            }
+
+            Component[] comps = obj.GetComponents<Component>();
+            for (int i = 0; i < comps.Length; i++)
+            {
+                Component comp = comps[i];
+                if (!IsBakeryLightComponent(comp))
+                    continue;
+
+                if (comp is Behaviour behaviour)
                 {
-                    DrawLightVolumeHierarchyNode(child, indentLevel + 1);
+                    hasAnyLights = true;
+                    if (!behaviour.enabled)
+                        allEnabled = false;
                 }
             }
         }
+
+        internal static void SetBakeryLightsEnabled(GameObject obj, bool enabled)
+        {
+            if (obj == null)
+                return;
+
+            Undo.IncrementCurrentGroup();
+            int group = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName("Toggle Bakery Lights");
+
+            SetBakeryLightsEnabledRecursive(obj, enabled);
+            Undo.CollapseUndoOperations(group);
+        }
+
+        private static void SetBakeryLightsEnabledRecursive(GameObject obj, bool enabled)
+        {
+            if (obj == null)
+                return;
+
+            SetBakeryLightsEnabledOnObject(obj, enabled);
+            for (int i = 0; i < obj.transform.childCount; i++)
+                SetBakeryLightsEnabledRecursive(obj.transform.GetChild(i).gameObject, enabled);
+        }
+
+        private static void SetBakeryLightsEnabledOnObject(GameObject obj, bool enabled)
+        {
+            Light[] unityLights = obj.GetComponents<Light>();
+            for (int i = 0; i < unityLights.Length; i++)
+            {
+                Undo.RecordObject(unityLights[i], "Toggle Lights");
+                unityLights[i].enabled = enabled;
+                EditorUtility.SetDirty(unityLights[i]);
+            }
+
+            Component[] comps = obj.GetComponents<Component>();
+            for (int i = 0; i < comps.Length; i++)
+            {
+                Component comp = comps[i];
+                if (!IsBakeryLightComponent(comp))
+                    continue;
+
+                if (comp is Behaviour behaviour)
+                {
+                    Undo.RecordObject(behaviour, "Toggle Lights");
+                    behaviour.enabled = enabled;
+                    EditorUtility.SetDirty(behaviour);
+                }
+            }
+        }
+
+        // ----------------------- VRCLightVolumes.LightVolume helpers & drawer -----------------------
+
+        private static bool IsLightVolumeComponent(Component comp)
+        {
+            return comp != null && comp.GetType().Name == "LightVolume";
+        }
+
+        internal static bool HasLightVolumeComponent(GameObject obj)
+        {
+            if (obj == null)
+                return false;
+            Component[] comps = obj.GetComponents<Component>();
+            for (int i = 0; i < comps.Length; i++)
+            {
+                if (IsLightVolumeComponent(comps[i]))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool HasLightVolumeInHierarchy(GameObject obj)
+        {
+            if (obj == null)
+                return false;
+            if (HasLightVolumeComponent(obj))
+                return true;
+
+            for (int i = 0; i < obj.transform.childCount; i++)
+            {
+                if (HasLightVolumeInHierarchy(obj.transform.GetChild(i).gameObject))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool HasLightVolumeInChildHierarchy(GameObject obj)
+        {
+            for (int i = 0; i < obj.transform.childCount; i++)
+            {
+                if (HasLightVolumeInHierarchy(obj.transform.GetChild(i).gameObject))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool TryGetLightVolumeBake(Component comp, out bool value)
+        {
+            FieldInfo field = comp.GetType().GetField("Bake");
+            if (field != null && field.FieldType == typeof(bool))
+            {
+                value = (bool)field.GetValue(comp);
+                return true;
+            }
+
+            PropertyInfo prop = comp.GetType().GetProperty("Bake");
+            if (prop != null && prop.PropertyType == typeof(bool) && prop.CanRead)
+            {
+                value = (bool)prop.GetValue(comp, null);
+                return true;
+            }
+
+            value = false;
+            return false;
+        }
+
+        private static void TrySetLightVolumeBake(Component comp, bool bake)
+        {
+            FieldInfo field = comp.GetType().GetField("Bake");
+            if (field != null && field.FieldType == typeof(bool))
+            {
+                Undo.RecordObject(comp, "Toggle LightVolume Bake");
+                field.SetValue(comp, bake);
+                EditorUtility.SetDirty(comp);
+                return;
+            }
+
+            PropertyInfo prop = comp.GetType().GetProperty("Bake");
+            if (prop != null && prop.PropertyType == typeof(bool) && prop.CanWrite)
+            {
+                Undo.RecordObject(comp, "Toggle LightVolume Bake");
+                prop.SetValue(comp, bake, null);
+                EditorUtility.SetDirty(comp);
+            }
+        }
+
+        internal static bool AreAllLightVolumesBakeTrue(GameObject obj)
+        {
+            bool hasAny = false;
+            bool allBakeTrue = true;
+            CheckLightVolumeBakeStateRecursive(obj, ref hasAny, ref allBakeTrue);
+            return hasAny && allBakeTrue;
+        }
+
+        private static void CheckLightVolumeBakeStateRecursive(GameObject obj, ref bool hasAny, ref bool allBakeTrue)
+        {
+            if (obj == null)
+                return;
+
+            Component[] comps = obj.GetComponents<Component>();
+            for (int i = 0; i < comps.Length; i++)
+            {
+                if (!IsLightVolumeComponent(comps[i]))
+                    continue;
+                if (TryGetLightVolumeBake(comps[i], out bool bake))
+                {
+                    hasAny = true;
+                    if (!bake)
+                        allBakeTrue = false;
+                }
+            }
+
+            for (int i = 0; i < obj.transform.childCount; i++)
+                CheckLightVolumeBakeStateRecursive(obj.transform.GetChild(i).gameObject, ref hasAny, ref allBakeTrue);
+        }
+
+        internal static void SetLightVolumeBake(GameObject obj, bool bake)
+        {
+            if (obj == null)
+                return;
+
+            Undo.IncrementCurrentGroup();
+            int group = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName("Toggle LightVolume Bake");
+
+            SetLightVolumeBakeRecursive(obj, bake);
+            Undo.CollapseUndoOperations(group);
+        }
+
+        private static void SetLightVolumeBakeRecursive(GameObject obj, bool bake)
+        {
+            if (obj == null)
+                return;
+
+            Component[] comps = obj.GetComponents<Component>();
+            for (int i = 0; i < comps.Length; i++)
+            {
+                if (IsLightVolumeComponent(comps[i]))
+                    TrySetLightVolumeBake(comps[i], bake);
+            }
+
+            for (int i = 0; i < obj.transform.childCount; i++)
+                SetLightVolumeBakeRecursive(obj.transform.GetChild(i).gameObject, bake);
+        }
+
+        private static string GetLightVolumeInfo(GameObject obj)
+        {
+            return HasLightVolumeComponent(obj) ? "LightVolume" : "";
+        }
+
+        private void DrawLightVolumeHierarchyNode(GameObject obj, int indentLevel)
+        {
+            if (obj == null || !HasLightVolumeInHierarchy(obj))
+                return;
+
+            bool hasChildren = obj.transform.childCount > 0 && HasLightVolumeInChildHierarchy(obj);
+            Rect rowRect = EditorGUILayout.GetControlRect(false, EditorGUIUtility.singleLineHeight);
+
+            float x = rowRect.x + (indentLevel * 15f);
+            float y = rowRect.y;
+            float h = rowRect.height;
+
+            const float toggleWidth = 16f;
+            const float foldoutWidth = 16f;
+            const float gap = 2f;
+
+            bool currentState = AreAllLightVolumesBakeTrue(obj);
+            var toggleRect = new Rect(x, y, toggleWidth, h);
+            bool newState = EditorGUI.Toggle(toggleRect, currentState);
+            if (newState != currentState)
+                SetLightVolumeBake(obj, newState);
+
+            var foldoutRect = new Rect(x + toggleWidth + gap, y, foldoutWidth, h);
+            if (hasChildren)
+            {
+                if (!foldoutStates.ContainsKey(obj))
+                    foldoutStates[obj] = true;
+
+                foldoutStates[obj] = EditorGUI.Foldout(foldoutRect, foldoutStates[obj], GUIContent.none, true);
+            }
+
+            float labelX = x + toggleWidth + gap + foldoutWidth + gap;
+            var labelRect = new Rect(labelX, y, Mathf.Max(0f, rowRect.xMax - labelX), h);
+            var content = new GUIContent(obj.name, GetLightVolumeInfo(obj));
+
+            using (new EditorGUI.DisabledScope(!obj.activeInHierarchy))
+                EditorGUI.LabelField(labelRect, content, leftAlignedLabel);
+
+            if (Event.current.type == EventType.MouseDown && labelRect.Contains(Event.current.mousePosition))
+            {
+                Selection.activeGameObject = obj;
+                EditorGUIUtility.PingObject(obj);
+                Event.current.Use();
+            }
+
+            if (hasChildren && foldoutStates.TryGetValue(obj, out bool expanded) && expanded)
+            {
+                for (int i = 0; i < obj.transform.childCount; i++)
+                {
+                    GameObject child = obj.transform.GetChild(i).gameObject;
+                    if (HasLightVolumeInHierarchy(child))
+                        DrawLightVolumeHierarchyNode(child, indentLevel + 1);
+                }
+            }
+        }
+
+        private static string GetBakeryLightInfo(GameObject obj)
+        {
+            var lightTypes = new List<string>();
+            Component[] comps = obj.GetComponents<Component>();
+            for (int i = 0; i < comps.Length; i++)
+            {
+                if (comps[i] == null)
+                    continue;
+                switch (comps[i].GetType().Name)
+                {
+                    case "BakeryPointLight":
+                        if (!lightTypes.Contains("Point")) lightTypes.Add("Point");
+                        break;
+                    case "BakeryDirectLight":
+                        if (!lightTypes.Contains("Direct")) lightTypes.Add("Direct");
+                        break;
+                    case "BakerySkyLight":
+                        if (!lightTypes.Contains("Sky")) lightTypes.Add("Sky");
+                        break;
+                    case "BakeryLightMesh":
+                        if (!lightTypes.Contains("Mesh")) lightTypes.Add("Mesh");
+                        break;
+                }
+            }
+
+            return lightTypes.Count > 0 ? "Bakery: " + string.Join(", ", lightTypes) : "";
+        }
     }
-
-    private string GetBakeryLightInfo(GameObject obj)
-    {
-        List<string> lightTypes = new List<string>();
-
-        if (obj.GetComponent("BakeryPointLight") != null)
-            lightTypes.Add("Point");
-        if (obj.GetComponent("BakeryDirectLight") != null)
-            lightTypes.Add("Direct");
-        if (obj.GetComponent("BakerySkyLight") != null)
-            lightTypes.Add("Sky");
-        if (obj.GetComponent("BakeryLightMesh") != null)
-            lightTypes.Add("Mesh");
-
-        if (lightTypes.Count > 0)
-            return "Bakery: " + string.Join(", ", lightTypes.ToArray());
-
-        return "";
-    }
-}
 }
